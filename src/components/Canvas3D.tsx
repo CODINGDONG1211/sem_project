@@ -446,14 +446,29 @@ export const Canvas3D = ({
       }
     };
 
+    // Handler to start video on user interaction (required for some mobile browsers)
+    const handleUserInteractionForVideo = () => {
+      if (isCameraARModeRef.current && videoRef.current && videoRef.current.paused) {
+        videoRef.current.play().catch((err) => {
+          console.log('Video play on user interaction failed:', err);
+        });
+      }
+    };
+
     renderer.domElement.addEventListener('click', onClick);
     renderer.domElement.addEventListener('mousemove', onMouseMove);
     
     // Add camera AR event listeners
-    renderer.domElement.addEventListener('touchstart', handleTouchStart, { passive: false });
+    renderer.domElement.addEventListener('touchstart', (e) => {
+      handleUserInteractionForVideo();
+      handleTouchStart(e);
+    }, { passive: false });
     renderer.domElement.addEventListener('touchmove', handleTouchMove, { passive: false });
     renderer.domElement.addEventListener('touchend', handleTouchEnd, { passive: false });
-    renderer.domElement.addEventListener('mousedown', handleMouseDown);
+    renderer.domElement.addEventListener('mousedown', (e) => {
+      handleUserInteractionForVideo();
+      handleMouseDown(e);
+    });
     renderer.domElement.addEventListener('mousemove', handleMouseMoveAR);
     renderer.domElement.addEventListener('mouseup', handleMouseUp);
     renderer.domElement.addEventListener('wheel', handleWheel, { passive: false });
@@ -2368,12 +2383,14 @@ function initializeCameraAR(
     return;
   }
 
-  // Request camera access
+  // Request camera access with mobile-friendly constraints
   const videoConstraints: MediaStreamConstraints = {
     video: {
       facingMode: 'environment', // Prefer back camera on mobile
-      width: { ideal: 1280 },
-      height: { ideal: 720 },
+      width: { ideal: 1280, max: 1920 },
+      height: { ideal: 720, max: 1080 },
+      // Mobile-specific constraints
+      aspectRatio: { ideal: 16/9 },
     },
   };
 
@@ -2382,35 +2399,80 @@ function initializeCameraAR(
       videoStreamRef.current = stream;
       isCameraARModeRef.current = true;
 
-      // Create video element
+      // Create video element with mobile-friendly attributes
       const video = document.createElement('video');
       video.srcObject = stream;
       video.setAttribute('playsinline', 'true');
       video.setAttribute('webkit-playsinline', 'true');
-      video.play();
+      video.setAttribute('muted', 'true'); // Required for autoplay on mobile
+      video.muted = true; // Also set programmatically
+      video.playsInline = true; // Modern API
+      video.autoplay = true;
+      video.loop = false;
+      
       videoRef.current = video;
 
-      // Create video texture
-      const videoTexture = new THREE.VideoTexture(video);
-      videoTexture.minFilter = THREE.LinearFilter;
-      videoTexture.magFilter = THREE.LinearFilter;
-      videoTexture.format = THREE.RGBAFormat;
-      videoTextureRef.current = videoTexture;
+      // Wait for video metadata to load before playing
+      const handleVideoReady = () => {
+        console.log('Video metadata loaded, creating texture...');
+        
+        // Create video texture after metadata is loaded
+        const videoTexture = new THREE.VideoTexture(video);
+        videoTexture.minFilter = THREE.LinearFilter;
+        videoTexture.magFilter = THREE.LinearFilter;
+        videoTexture.format = THREE.RGBAFormat;
+        videoTextureRef.current = videoTexture;
 
-      // Set as scene background
-      scene.background = videoTexture;
+        // Set as scene background
+        scene.background = videoTexture;
+        console.log('Video texture set as scene background');
 
-      // Make furniture visible and position it
-      furnitureGroup.visible = true;
-      furnitureGroup.position.set(0, 0, -2); // Position in front of camera
-      furnitureGroup.scale.set(1, 1, 1);
-      furnitureScaleRef.current = 1.0;
-      furnitureRotationRef.current = 0;
-      arPlacedRef.current = true;
+        // Make furniture visible and position it
+        furnitureGroup.visible = true;
+        furnitureGroup.position.set(0, 0, -2); // Position in front of camera
+        furnitureGroup.scale.set(1, 1, 1);
+        furnitureScaleRef.current = 1.0;
+        furnitureRotationRef.current = 0;
+        arPlacedRef.current = true;
 
-      toast({
-        title: "Camera AR Mode Active",
-        description: "Drag to move, pinch to scale, or use controls to adjust the furniture.",
+        // Play video - this should work now that it's muted
+        video.play().then(() => {
+          console.log('Video started playing successfully');
+          console.log('Video state:', {
+            paused: video.paused,
+            readyState: video.readyState,
+            videoWidth: video.videoWidth,
+            videoHeight: video.videoHeight
+          });
+          toast({
+            title: "Camera AR Mode Active",
+            description: "Drag to move, pinch to scale, or use controls to adjust the furniture.",
+          });
+        }).catch((playError) => {
+          console.error('Video play failed:', playError);
+          console.log('Video will start on user interaction');
+          toast({
+            title: "Camera AR Mode Active",
+            description: "Camera is active. Tap the screen to start the video feed.",
+            variant: "default",
+          });
+        });
+      };
+
+      video.addEventListener('loadedmetadata', handleVideoReady, { once: true });
+      video.addEventListener('canplay', () => {
+        console.log('Video can play');
+        if (video.paused) {
+          video.play().catch((err) => {
+            console.log('Video play on canplay failed (will try on user interaction):', err);
+          });
+        }
+      }, { once: true });
+
+      // Also try to play immediately (for browsers that support it)
+      video.play().catch((err) => {
+        console.log('Initial play attempt failed (expected on some browsers):', err);
+        // The loadedmetadata event will handle the actual play
       });
     })
     .catch((error: any) => {
